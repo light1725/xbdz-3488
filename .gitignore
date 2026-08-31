@@ -1,0 +1,39 @@
+﻿# Keil intermediate and build output files
+/Keil_C/Output/
+!/Keil_C/Output/Scatter.sct
+/Keil_C/List/
+/CFG/**/Output/
+/CFG/**/List/
+
+*.obj
+*.o
+*.lst
+*.LST
+*.m51
+*.map
+*.sbr
+*.SBR
+*.__i
+*._ia
+*.build_log.htm
+*.lnp
+*.dep
+*.crf
+*.d
+*.axf
+*.i
+*.iex
+
+# Keil user-specific GUI layout & temporary files
+*.uvgui.*
+*.uvguix.*
+*.uvopt.bak
+*.uvproj.bak
+*.bak
+*.tmp
+uvprojtmp
+build.log
+tmp.txt
+
+# VS Code
+.vscode/

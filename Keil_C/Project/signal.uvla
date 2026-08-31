@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<UVLA>
+  <Version>1.0</Version>
+  <Signals>
+    <Signal>
+      <Name>g_p14_out</Name>
+      <Type>1</Type>
+      <Color>65280</Color>
+      <Min>0</Min>
+      <Max>1</Max>
+      <Hex>0</Hex>
+    </Signal>
+    <Signal>
+      <Name>P51</Name>
+      <Type>1</Type>
+      <Color>16776960</Color>
+      <Min>0</Min>
+      <Max>1</Max>
+      <Hex>0</Hex>
+    </Signal>
+  </Signals>
+</UVLA>
