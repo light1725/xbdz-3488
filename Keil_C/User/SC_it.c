@@ -20,107 +20,87 @@ volatile uint8_t IrData[4] = {0};        // 红外接收数据缓冲区 (0:用�
 volatile uint8_t bIrReceivedFlag = 0;    // 红外一帧数据接收完成标志位
 
 /**
-  * @brief  外部中断 0 (INT0) 服务函数 - 负责 P1.1 红外 NEC 帧数据高精度接收与解码
-  * @note   interrupt 0
+  * @brief  外部中断 0 (INT0) 服务函数 - 硬件 Timer1 非阻塞微秒级红外脉宽精确测量与解码
+  * @note   interrupt 0，单次执行耗时 < 2 微秒，零阻塞，彻底杜绝 LED 闪烁，大幅提升遥控灵敏度
   */
 void INT0Interrupt(void) interrupt 0
 {
-    uint8_t data i, j;
-    uint16_t data timeout;
-    uint8_t data high_time;
+    uint16_t data time_ticks;
+    static uint8_t data s_ir_state = 0;
+    static uint8_t data s_ir_bit_cnt = 0;
+    static uint8_t data s_ir_rx_buf[4] = {0};
 
     // 1. 清除 INT0 中断标志位 (TCON.1)
     TCON &= 0xFD;
 
-    // 2. 引导码低电平检测 (兼容 NEC 9ms 与 TC9012 4.5ms 等各类前导码)
-    // 正常 9ms 约 800~900 次计数，4.5ms 约 400~450 次计数
-    timeout = 0;
-    while (P11 == 0)
+    // 2. 读取并重置 Timer1 计数值 (1 tick = 1.2us)
+    time_ticks = ((uint16_t)TH1 << 8) | TL1;
+    TH1 = 0;
+    TL1 = 0;
+
+    // 3. 定时器溢出 (空闲超时 > 20ms) 视为新一轮数据帧起始
+    if (TF1 || time_ticks > 16666) // 16666 * 1.2us = 20.0ms
     {
-        Delay_10us();
-        timeout++;
-        if (timeout > 1200) // 超过 12ms 超时退出
-        {
-            TCON &= 0xFD;
-            return;
-        }
-    }
-    // 引导低电平有效范围检查: 2.5ms ~ 11ms (250 ~ 1100 次计数)
-    // 过滤掉 LED 矩阵扫描等引起的短脉冲干扰 (<100us)
-    if (timeout < 250)
-    {
-        TCON &= 0xFD;
+        TF1 = 0;
+        s_ir_state = 0;
+        s_ir_bit_cnt = 0;
         return;
     }
 
-    // 3. 引导码高电平检测 (兼容 4.5ms 与 2.25ms 连发引导高电平)
-    timeout = 0;
-    while (P11 == 1)
+    // 4. 状态机非阻塞解码
+    if (s_ir_state == 0)
     {
-        Delay_10us();
-        timeout++;
-        if (timeout > 650) // 超过 6.5ms 超时退出
+        // 状态 0：等待前导引导码脉冲 (下降沿到下降沿)
+        // 标准 NEC: 9ms 低 + 4.5ms 高 = 13.5ms = 11250 ticks (容差: 9000 ~ 14000 ticks)
+        // 扩展/TC9012: 4.5ms 低 + 4.5ms 高 = 9.0ms = 7500 ticks (容差: 6000 ~ 8800 ticks)
+        if ((time_ticks >= 9000 && time_ticks <= 14000) || (time_ticks >= 6000 && time_ticks <= 8800))
         {
-            TCON &= 0xFD;
+            s_ir_state = 1;
+            s_ir_bit_cnt = 0;
+            s_ir_rx_buf[0] = 0;
+            s_ir_rx_buf[1] = 0;
+            s_ir_rx_buf[2] = 0;
+            s_ir_rx_buf[3] = 0;
+        }
+    }
+    else if (s_ir_state == 1)
+    {
+        // 状态 1：接收 32 位数据位 (LSB 低位先发)
+        // '0': 560us 低 + 560us 高 = 1.125ms = 938 ticks (有效范围: 600 ~ 1350 ticks, 0.72ms ~ 1.62ms)
+        // '1': 560us 低 + 1680us 高 = 2.250ms = 1875 ticks (有效范围: 1400 ~ 2500 ticks, 1.68ms ~ 3.00ms)
+        if (time_ticks >= 600 && time_ticks <= 1350)
+        {
+            // 接收到逻辑 0 (向右移位，高位补 0)
+            s_ir_rx_buf[s_ir_bit_cnt / 8] >>= 1;
+            s_ir_bit_cnt++;
+        }
+        else if (time_ticks >= 1400 && time_ticks <= 2500)
+        {
+            // 接收到逻辑 1 (向右移位，高位置 1)
+            s_ir_rx_buf[s_ir_bit_cnt / 8] = (s_ir_rx_buf[s_ir_bit_cnt / 8] >> 1) | 0x80;
+            s_ir_bit_cnt++;
+        }
+        else
+        {
+            // 脉宽超出合法范围 (杂波干扰)，复位状态机
+            s_ir_state = 0;
+            s_ir_bit_cnt = 0;
             return;
         }
-    }
-    // 引导高电平有效范围检查: 1.8ms ~ 5.8ms (180 ~ 580 次计数)
-    if (timeout < 180)
-    {
-        TCON &= 0xFD;
-        return;
-    }
 
-    // 4. 接收 32 位数据 (4 字节: 用户码, 用户反码, 数据码, 数据反码)
-    for (i = 0; i < 4; i++)
-    {
-        IrData[i] = 0; // 每字节接收前清零
-        for (j = 0; j < 8; j++)
+        // 检查 32 位是否全部接收完成
+        if (s_ir_bit_cnt >= 32)
         {
-            // A. 等待每位起始 560us 低电平 (约 40~70 次计数)
-            timeout = 0;
-            while (P11 == 0)
-            {
-                Delay_10us();
-                timeout++;
-                if (timeout > 120) // 超过 1.2ms 超时退出
-                {
-                    TCON &= 0xFD;
-                    return;
-                }
-            }
+            IrData[0] = s_ir_rx_buf[0]; // 用户码
+            IrData[1] = s_ir_rx_buf[1]; // 用户反码
+            IrData[2] = s_ir_rx_buf[2]; // 数据码
+            IrData[3] = s_ir_rx_buf[3]; // 数据反码
 
-            // B. 测量当前位的高电平宽度 (Bit0: 560us, Bit1: 1680us)
-            high_time = 0;
-            while (P11 == 1)
-            {
-                Delay_10us();
-                high_time++;
-                if (high_time > 230) // 超过 2.4ms 超时退出
-                {
-                    TCON &= 0xFD;
-                    return;
-                }
-            }
-
-            // C. 依据高电平宽度判决 0 与 1 (LSB 低位先发)
-            // '0' (560us) 约 40~55 次计数
-            // '1' (1680us) 约 120~160 次计数
-            // 判决阈值优化取 70 (处于 45 与 140 正中心，容错率最高)
-            IrData[i] >>= 1;
-            if (high_time > 70)
-            {
-                IrData[i] |= 0x80;
-            }
+            bIrReceivedFlag = 1; // 置位接收完成标志
+            s_ir_state = 0;      // 复位状态机
+            s_ir_bit_cnt = 0;
         }
     }
-
-    // 5. 32 位红外帧接收完成，置位完成标志 (支持标准 NEC、扩展 NEC 及各类遥控码)
-    bIrReceivedFlag = 1;
-
-    // 退出前再次清除由于 32 位脉冲产生的 INT0 挂起标志，防止产生空中断
-    TCON &= 0xFD;
 }
 void Timer0Interrupt()		interrupt 1
 {

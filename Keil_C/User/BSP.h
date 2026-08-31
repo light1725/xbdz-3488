@@ -24,6 +24,11 @@ void BSP_GPIO_Init(void);
 void BSP_Timer0_Init(void);
 
 /**
+  * @brief  基本定时器1初始化 (用于红外 NEC 硬件微秒级非阻塞脉宽测量)
+  */
+void BSP_Timer1_Init(void);
+
+/**
   * @brief  硬件 10 微秒延时函数 (用于红外 NEC 软件定时解码)
   */
 void Delay_10us(void);

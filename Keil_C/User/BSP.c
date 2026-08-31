@@ -15,12 +15,12 @@ void BSP_GPIO_Init(void)
     GPIO_Init(GPIO1, GPIO_PIN_1, GPIO_MODE_IN_PU); // P1.1 输入上拉模式
     P11 = 1;            // 必须释放输出锁存器写 1，否则读管脚电平始终为 0
 
-    // 配置 P1.1 为 INT0 下降沿触发中断 (高优先级，保证红外解码时序纯净)
+    // 配置 P1.1 为 INT0 下降沿触发中断 (低优先级，保证不阻塞 Timer0 高速显示刷新)
     INT0F |= (1 << 1);  // P1.1 下降沿触发使能
     INT0R &= ~(1 << 1); // 关闭上升沿触发
     TCON |= 0x01;       // IT0 = 1: 设置 INT0 为边沿触发模式 (防止电平触发死循环)
     TCON &= 0xFD;       // 清除 INT0 中断标志位 (IE0 = 0)
-    IP |= 0x01;         // 设置 INT0 为高优先级中断
+    IP &= ~0x01;        // 设置 INT0 为低优先级中断
     EINT0 = 1;          // 开启外部中断 0 (INT0)
     EA = 1;             // 开启总中断
 }
@@ -40,8 +40,25 @@ void BSP_Timer0_Init(void)
     TH0 = 0xEC;     // 500us 初始装载值
     TL0 = 0x78;
     TF0 = 0;        // 清除溢出标志
+    IP |= 0x02;     // 设置 Timer0 (LED 扫描) 为高优先级中断，保证 LED 扫描绝对流畅无频闪
     ET0 = 1;        // 开启 Timer0 中断
     TR0 = 1;        // 启动 Timer0
+}
+
+/**
+  * @brief  基本定时器1初始化 (用于红外脉宽精确测量硬件秒表)
+  * @note   Fsys = 10MHz, 12T 模式 (1 tick = 1.2us, 16位最大计时 78.6ms，无溢出)
+  */
+void BSP_Timer1_Init(void)
+{
+    TMCON &= ~0x02; // Timer1 选 12T 模式 (1 tick = 1.2us)
+    TMOD &= 0x0F;   // 清除 Timer1 原有模式
+    TMOD |= 0x10;   // 设置 Timer1 为 16 位定时器模式 (Mode 1)
+    TH1 = 0;
+    TL1 = 0;
+    TF1 = 0;
+    ET1 = 0;        // 无需开启 Timer1 中断 (仅作为自由计数秒表)
+    TR1 = 1;        // 启动 Timer1
 }
 
 /**

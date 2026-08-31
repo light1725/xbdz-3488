@@ -224,6 +224,7 @@ void OneWire_Timer_Init(void)
     // 预装载 752us 初始值并启动 Timer2 中断
     RELOAD_TIMER2(TICKS_SYNC_HIGH);
     TF2 = 0;
+    IP |= 0x20; // 设置 Timer2 为高优先级中断，保证单线通讯发送时序稳定
     ET2 = 1;  // 使能 Timer2 中断 (IE^5)
     TR2 = 1;  // 启动 Timer2
     EA = 1;   // 使能总中断

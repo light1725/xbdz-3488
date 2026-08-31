@@ -967,6 +967,7 @@ void main(void)
     IcResourceInit();
     BSP_GPIO_Init();
     BSP_Timer0_Init();
+    BSP_Timer1_Init();
     
     // 初始状态配置：关机待机模式 (LED5 待机开启，LED1~4 关，数码管关)
     led1_level = 0;
