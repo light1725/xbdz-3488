@@ -87,6 +87,7 @@ void KEY5_User_Process(void)
         led4_level = 0;
         led5_level = 1; // LED5 回到 50% 待机微光
         wind_gear = 0;  // 关机时重置风机挡位状态
+        wind_mode = 1;  // 关机时重置风机模式为加风模式
         seg_on = 0;     // 关机时关闭数码管
         seg_num = 0;
         seg_flash_en = 0; // 停止闪烁
@@ -616,7 +617,7 @@ void Delay_Mode_Tick_Process(void)
 #define IR_CMD_WIND_1           0x0A    // 遥控器【风机 1 档】键数据码 (IrData[2] == 0x0A)
 #define IR_CMD_WIND_2           0x0E    // 遥控器【风机 2 档】键数据码 (IrData[2] == 0x08)
 #define IR_CMD_WIND_3           0x08    // 遥控器【风机 3 档】键数据码 (IrData[2] == 0x0E)
-#define IR_CMD_DELAY            0x02    // 遥控器【延时】键数据码 (预留)
+#define IR_CMD_DELAY            0x0C    // 遥控器【延时】键数据码 (预留)
 #define IR_CMD_WIND_UP          0x03    // 遥控器【加风】键数据码 (预留)
 #define IR_CMD_WIND_DOWN        0x01    // 遥控器【减风】键数据码 (预留)
 
@@ -629,10 +630,7 @@ void Delay_Mode_Tick_Process(void)
   */
 uint8_t IR_User_Callback(uint8_t user_code, uint8_t cmd_code)
 {
-    // 用户可在此处添加定制业务：
-    // 例如：if (user_code == 0x02 && cmd_code == 0x04) { ... }
-    (void)user_code;
-    (void)cmd_code;
+    if (user_code || cmd_code) {}
     return 0; // 默认返回 0，交由系统默认业务分发
 }
 
