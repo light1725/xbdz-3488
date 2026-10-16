@@ -1,4 +1,4 @@
-﻿# Keil intermediate and build output files
+# Keil intermediate and build output files
 /Keil_C/Output/
 !/Keil_C/Output/Scatter.sct
 /Keil_C/List/
@@ -34,6 +34,7 @@
 uvprojtmp
 build.log
 tmp.txt
+/MySetting.tkp
 
 # VS Code
 .vscode/

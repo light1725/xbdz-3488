@@ -45,5 +45,11 @@ void Delay_us(uint16_t us);
   */
 void Delay_ms(uint16_t ms);
 
+/**
+  * @brief  读取内部 1/4 VDD 通道 12 位 ADC 转换值 (基于内部 2.4V 基准源)
+  * @retval 12 位 ADC 值 (VDD=5.0V 时约 2133, VDD=4.03V 时约 1720)
+  */
+uint16_t BSP_Get_VDD_ADC(void);
+
 #endif /* __BSP_H__ */
 

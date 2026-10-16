@@ -27,13 +27,15 @@ unsigned long int key_locked = 0;       // 当前处于触发锁定中的键值
 unsigned char release_cnt = 0;          // 松开确认计数器
 
 #define RELEASE_DEBOUNCE_CNT  18        // 连续 18 轮扫描为 0 才确认用户彻底松手
+#define DELAY_1MIN_FRAMES     493       // 延时每分钟帧数(实测硬件帧周期121.67ms校准: 493帧 x 121.67ms = 59.98秒/分钟，彻底消除9分钟累计超出7~8秒误差)
+#define AUTO_OFF_2MIN_FRAMES  986       // 2分钟无操作自动关机帧数(493 x 2 = 986帧 = 120.0秒)
 
 /* 5 颗 LED 独立亮度级别 (0: 灭, 1: 50% 亮度, 2: 100% 亮度) —— 初始上电默认 LED5 50% 亮度常亮，LED1~4 灭 */
 unsigned char led1_level = 0;
 unsigned char led2_level = 0;
 unsigned char led3_level = 0;
 unsigned char led4_level = 0;
-unsigned char led5_level = 1; // 初始默认点亮 (50% 亮度)
+unsigned char led5_level = 0; // 初始上电/复位默认全灭 (自检完成后进入微光待机)
 
 /* 风机当前挡位状态 (0: 0档/停机, 1: 1档, 2: 2档, 3: 3档) —— KEY2(加风)与KEY3(减风)双向实时关联 */
 unsigned char wind_gear = 0;
@@ -52,6 +54,21 @@ unsigned int  delay_1min_frame_cnt = 0; // 1 分钟倒计时计数器 (500 帧 x
 
 /* 开机待机无操作 2 分钟自动关机控制变量 */
 unsigned int  auto_off_frame_cnt = 0;   // 2 分钟超时计数器 (1000 帧 x 120ms = 120.0 秒)
+
+/**
+  * @brief  延时倒计时期间切换风机档位处理函数
+  * @note   立即显示当前切换后的风机档位，持续约 1.2 秒后自动恢复显示剩余延时时间
+  */
+static void Delay_Switch_Gear_Process(void)
+{
+    delay_confirmed_gear = wind_gear;
+    delay_confirm_anim_phase = 3; // 阶段 3：延时期间切换档位，先显示当前档位，再恢复显示延时时间
+    delay_confirm_anim_cnt = 0;
+    seg_num = wind_gear;          // 立即显示当前风机档位 (1~3)
+    seg_flash_en = 0;             // 常亮显示当前档位
+    LED_Reset_Flash();
+    OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+}
 
 /**
   * @brief  KEY5 按键触发自定义业务逻辑接口
@@ -85,7 +102,7 @@ void KEY5_User_Process(void)
         led2_level = 0;
         led3_level = 0;
         led4_level = 0;
-        led5_level = 1; // LED5 回到 50% 待机微光
+        led5_level = 1; // LED5 回到待机微光 (由 Timer0 扫描按 10% 占空比驱动)
         wind_gear = 0;  // 关机时重置风机挡位状态
         wind_mode = 1;  // 关机时重置风机模式为加风模式
         seg_on = 0;     // 关机时关闭数码管
@@ -100,8 +117,8 @@ void KEY5_User_Process(void)
         IO14 = 1;       // COM1 截止
         IO17 = 1;       // COM2 截止
         IO15 = 1;       // P1.5 输出高电平截止数码管
-        P2 = 0xFF;      // P2.0~P2.7 为高电平
-        IO16 = 0;       // P1.6 为低电平点亮 LED5 待机指示灯
+        IO16 = 1;       // P1.6 先置高截止，交由 Timer0 10% PWM 扫描驱动，避免 100% 强亮闪一下
+        P2 = 0x00;      // P2 拉低消影
         
         // 切换发送【关机波形--新】(0xFF, 0xFF, 0xFE, 0xC7)
         OneWire_SendPowerOff();
@@ -177,7 +194,7 @@ void KEYCode(void)
                 {
                     if (delay_mode_active == 0)
                     {
-                        // 首次进入延时模式：初始 9 分钟，开启 3 秒设置调节窗口，数码管显示 9 且 500ms 闪烁 (P2.0, P2.1, P2.2, P2.4, P2.3, P2.6 为高电平: 0x5F, P2.7 截止)
+                        // 首次进入延时模式：初始 9 分钟，开启 3 秒设置调节窗口，数码管显示 9 且 500ms 闪烁
                         delay_mode_active = 1;
                         delay_setting_active = 1;
                         delay_confirm_anim_phase = 0;
@@ -189,6 +206,7 @@ void KEYCode(void)
                         seg_on = 1;
                         seg_num = 9;      // 显示数字 9 (0x5F)
                         seg_flash_en = 1; // 开启 500ms 闪烁
+                        LED_Reset_Flash();
                         OneWire_SendDelayModeByState(wind_gear, delay_minutes, wind_mode, 1, (led4_level == 2)); // 发送进入延时模式波形
                     }
                     else
@@ -203,13 +221,6 @@ void KEYCode(void)
                         led1_level = 1;
                         OneWire_SendNormalWaveform(wind_gear, wind_mode, (led4_level == 2));
                     }
-                }
-                else if (led5_level == 2 && wind_gear == 0)
-                {
-                    // 风机未启动时单按 KEY1 独立切换 LED1 亮度
-                    if (led1_level == 1)      led1_level = 2; // 50% -> 100%
-                    else if (led1_level == 2) led1_level = 1; // 100% -> 50%
-                    else                      led1_level = 2; // 0% -> 100%
                 }
             }
             // 按键 2 (TK5: 1UL<<5): 加风逻辑 / 延时设置 3 秒内【加延时时间】
@@ -232,11 +243,12 @@ void KEYCode(void)
                         }
                         seg_num = delay_minutes; // 数码管显示调节后的延时时间 (0~9)
                         seg_flash_en = 1;        // 保持 500ms 闪烁
+                        LED_Reset_Flash();
                         OneWire_SendDelayModeByState(wind_gear, delay_minutes, wind_mode, 1, (led4_level == 2));
                     }
                     else
                     {
-                        // 正常加风或延时倒计时中调整风速 (不退出延时模式，不影响倒计时时间)
+                        // 正常加风或延时倒计时中调整风速 (不退出延时模式，不影响倒计时时间，先显示当前档位再显示延时时间)
                         wind_mode = 1; // 记录当前为加挡模式
 
                         if (wind_gear == 0)
@@ -246,12 +258,11 @@ void KEYCode(void)
                             led3_level = 1;
                             if (delay_mode_active)
                             {
-                                delay_confirmed_gear = wind_gear;
-                                OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2)); // 延时期间发送对应新档位的延时确认波形
+                                Delay_Switch_Gear_Process();
                             }
                             else
                             {
-                                seg_num = 1;             // 触发风机加档1档：数码管显示数字 1 (P1.5低, P2.4,P2.3高, P2.0,P2.1,P2.2,P2.6,P2.7低)
+                                seg_num = 1;             // 触发风机加档1档：数码管显示数字 1
                                 OneWire_SendNormalWaveform(wind_gear, wind_mode, (led4_level == 2));   // 第 1 次: 升至 1 档
                             }
                         }
@@ -262,12 +273,11 @@ void KEYCode(void)
                             led3_level = 1;
                             if (delay_mode_active)
                             {
-                                delay_confirmed_gear = wind_gear;
-                                OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+                                Delay_Switch_Gear_Process();
                             }
                             else
                             {
-                                seg_num = 2;             // 触发风机加档2档：数码管显示数字 2 (P1.5低, P2.3,P2.0,P2.2,P2.7,P2.6高, P2.4,P2.1低)
+                                seg_num = 2;             // 触发风机加档2档：数码管显示数字 2
                                 OneWire_SendNormalWaveform(wind_gear, wind_mode, (led4_level == 2));   // 第 2 次: 升至 2 档
                             }
                         }
@@ -278,8 +288,7 @@ void KEYCode(void)
                             led3_level = 1;
                             if (delay_mode_active)
                             {
-                                delay_confirmed_gear = wind_gear;
-                                OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+                                Delay_Switch_Gear_Process();
                             }
                             else
                             {
@@ -298,6 +307,8 @@ void KEYCode(void)
                                 // 风机停转归零档位时退出延时模式
                                 delay_mode_active = 0;
                                 delay_setting_active = 0;
+                                delay_confirm_anim_phase = 0;
+                                delay_confirm_anim_cnt = 0;
                                 seg_flash_en = 0;
                                 led1_level = 1;
                             }
@@ -326,11 +337,12 @@ void KEYCode(void)
                         }
                         seg_num = delay_minutes; // 数码管显示调节后的延时时间 (0~9)
                         seg_flash_en = 1;        // 保持 500ms 闪烁
+                        LED_Reset_Flash();
                         OneWire_SendDelayModeByState(wind_gear, delay_minutes, wind_mode, 1, (led4_level == 2));
                     }
                     else
                     {
-                        // 正常减风或延时倒计时中调整风速 (不退出延时模式，不影响倒计时时间)
+                        // 正常减风或延时倒计时中调整风速 (不退出延时模式，不影响倒计时时间，先显示当前档位再显示延时时间)
                         wind_mode = 0; // 记录当前为减挡模式
 
                         if (wind_gear == 0 || wind_gear == 3)
@@ -342,12 +354,11 @@ void KEYCode(void)
                                 led2_level = 1;
                                 if (delay_mode_active)
                                 {
-                                    delay_confirmed_gear = wind_gear;
-                                    OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+                                    Delay_Switch_Gear_Process();
                                 }
                                 else
                                 {
-                                    seg_num = 3;             // 触发风机减档3档：数码管显示数字 3 (P1.5低, P2.3,P2.0,P2.2,P2.4,P2.6高, P2.1,P2.7低)
+                                    seg_num = 3;             // 触发风机减档3档：数码管显示数字 3
                                     OneWire_SendNormalWaveform(wind_gear, wind_mode, (led4_level == 2)); // 从 0 档按减风直接进入 3 档
                                 }
                             }
@@ -358,12 +369,11 @@ void KEYCode(void)
                                 led2_level = 1;
                                 if (delay_mode_active)
                                 {
-                                    delay_confirmed_gear = wind_gear;
-                                    OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+                                    Delay_Switch_Gear_Process();
                                 }
                                 else
                                 {
-                                    seg_num = 2;             // 触发风机减档2档：数码管显示数字 2 (P1.5低, P2.3,P2.0,P2.2,P2.7,P2.6高, P2.4,P2.1低)
+                                    seg_num = 2;             // 触发风机减档2档：数码管显示数字 2
                                     OneWire_SendNormalWaveform(wind_gear, wind_mode, (led4_level == 2)); // 3档 -> 2档: 发送减风 2 档
                                 }
                             }
@@ -375,12 +385,11 @@ void KEYCode(void)
                             led2_level = 1;
                             if (delay_mode_active)
                             {
-                                delay_confirmed_gear = wind_gear;
-                                OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+                                Delay_Switch_Gear_Process();
                             }
                             else
                             {
-                                seg_num = 1;                 // 触发风机减档1档：数码管显示数字 1 (P1.5低, P2.4,P2.3高, P2.0,P2.1,P2.2,P2.6,P2.7低)
+                                seg_num = 1;                 // 触发风机减档1档：数码管显示数字 1
                                 OneWire_SendNormalWaveform(wind_gear, wind_mode, (led4_level == 2));     // 2档 -> 1档: 发送减风 1 档
                             }
                         }
@@ -395,6 +404,8 @@ void KEYCode(void)
                                 // 风机停转归零档位时退出延时模式
                                 delay_mode_active = 0;
                                 delay_setting_active = 0;
+                                delay_confirm_anim_phase = 0;
+                                delay_confirm_anim_cnt = 0;
                                 seg_flash_en = 0;
                                 led1_level = 1;
                             }
@@ -496,43 +507,33 @@ void Delay_Mode_Tick_Process(void)
                         delay_confirmed_gear = wind_gear;       // 记录确定生效的风机档位 (1~3)
                         OneWire_SendDelayModeByState(wind_gear, delay_minutes, wind_mode, 0, (led4_level == 2)); // 3秒超时确认生效，发送确定波形
                         
-                        // 启动确认过渡动画：先闪烁显示当前风速档位，再闪烁显示设定延时时间，最后常亮倒计时
-                        delay_confirm_anim_phase = 1;            // 阶段 1：闪烁显示风速档位
+                        // 确认进入延时模式：停止闪烁，先常亮显示当前风机档位约 1 秒，再切换回常亮显示延时时间
+                        delay_confirm_anim_phase = 1;
                         delay_confirm_anim_cnt = 0;
-                        seg_num = wind_gear;                     // 数码管显示风机档位 (如 3)
-                        seg_flash_en = 1;                        // 开启 500ms 闪烁
+                        seg_num = wind_gear;
+                        seg_flash_en = 0;
+                        LED_Reset_Flash();
                     }
                 }
             }
             else
             {
-                // 处理延时确认后过渡闪烁动画 (阶段 1: 闪烁档位 1秒; 阶段 2: 闪烁延时时间 1秒; 随后常亮)
-                if (delay_confirm_anim_phase == 1)
+                // 确认进入延时模式或延时期间切换风机档位：不闪烁，先常亮显示当前风机档位约 1 秒，再切换回常亮显示延时时间
+                if (delay_confirm_anim_phase != 0)
                 {
                     delay_confirm_anim_cnt++;
-                    if (delay_confirm_anim_cnt >= 8) // 8 帧 x 120ms = 960ms (约 1 秒，闪烁 1 轮)
+                    if (delay_confirm_anim_cnt >= 8) // 8 帧 x 121.67ms = 0.97 秒 (约 1 秒)
                     {
                         delay_confirm_anim_cnt = 0;
-                        delay_confirm_anim_phase = 2; // 进入阶段 2
-                        seg_num = delay_minutes;      // 数码管闪烁显示设定延时时间 (如 7)
-                        seg_flash_en = 1;             // 保持闪烁
-                    }
-                }
-                else if (delay_confirm_anim_phase == 2)
-                {
-                    delay_confirm_anim_cnt++;
-                    if (delay_confirm_anim_cnt >= 8) // 8 帧 x 120ms = 960ms (约 1 秒，闪烁 1 轮)
-                    {
-                        delay_confirm_anim_cnt = 0;
-                        delay_confirm_anim_phase = 0; // 动画结束
-                        seg_num = delay_minutes;      // 显示当前倒计时延时时间
-                        seg_flash_en = 0;             // 停止闪烁，转为数码管常亮倒计时
+                        delay_confirm_anim_phase = 0; // 档位显示结束
+                        seg_num = delay_minutes;      // 直接切换显示当前倒计时延时时间
+                        seg_flash_en = 0;             // 保持常亮不闪烁
                     }
                 }
 
-                // 正式延时倒计时 (每 500 帧 x 120ms = 60.0 秒 = 1 分钟)
+                // 正式延时倒计时 (每 493 帧 x 121.67ms = 60.0 秒 = 1 分钟，9 分钟共 4437 帧 = 539.8 秒，彻底消除 7~8 秒延时误差)
                 delay_1min_frame_cnt++;
-                if (delay_1min_frame_cnt >= 500)
+                if (delay_1min_frame_cnt >= DELAY_1MIN_FRAMES)
                 {
                     delay_1min_frame_cnt = 0;
                     if (delay_minutes > 1)
@@ -540,13 +541,12 @@ void Delay_Mode_Tick_Process(void)
                         delay_minutes--;
                         if (delay_confirm_anim_phase == 0)
                         {
-                            seg_num = delay_minutes; // 仅数码管实时更新倒计时分钟，发射波形保持发送用户确认的设定波形 (如确认的7分钟波形)
+                            seg_num = delay_minutes; // 仅数码管实时更新倒计时分钟，发射波形保持发送用户确认的设定波形
                         }
                     }
                     else
                     {
-                        uint8_t was_light_on = (led4_level == 2);
-                        // 倒计时结束：风机关闭，回到开机待机显示状态，发送对应的延时结束退出波形
+                        // 倒计时结束：风机关闭，照明强制关闭，回到开机待机显示状态
                         delay_mode_active = 0;
                         delay_setting_active = 0;
                         delay_confirm_anim_phase = 0;
@@ -557,13 +557,14 @@ void Delay_Mode_Tick_Process(void)
                         led1_level = 1;
                         led2_level = 1;
                         led3_level = 1;
-                        led4_level = 1;
+                        led4_level = 1; // 恢复 50% 待机微光 (关闭照明)
                         led5_level = 2; // 回到 4 灯 50% 基础亮度, LED5 100%
                         seg_on = 1;     // 数码管保持开机显示 0
                         seg_num = 0;
+                        auto_off_frame_cnt = 0; // 重置待机 2 分钟关机计时
                         
-                        // 发送对应档位与设定时间的退出延时模式结束波形
-                        OneWire_SendDelayEndByState(delay_confirmed_gear, delay_confirmed_minutes, wind_mode, was_light_on);
+                        // 延时结束：强制关风机(0档)且关照明(0)，发送退出延时模式结束波形
+                        OneWire_SendDelayEndByState(delay_confirmed_gear, delay_confirmed_minutes, wind_mode, 0);
                     }
                 }
             }
@@ -574,7 +575,7 @@ void Delay_Mode_Tick_Process(void)
             if (led5_level == 2 && wind_gear == 0 && led4_level <= 1)
             {
                 auto_off_frame_cnt++;
-                if (auto_off_frame_cnt >= 1000) // 1000 帧 x 120ms = 120.0 秒 = 2.0 分钟
+                if (auto_off_frame_cnt >= AUTO_OFF_2MIN_FRAMES) // 986 帧 x 121.67ms = 120.0 秒 = 2.0 分钟
                 {
                     auto_off_frame_cnt = 0;
                     
@@ -583,7 +584,7 @@ void Delay_Mode_Tick_Process(void)
                     led2_level = 0;
                     led3_level = 0;
                     led4_level = 0;
-                    led5_level = 1; // LED5 再次回到 50% 待机微光
+                    led5_level = 1; // LED5 再次回到待机微光
                     wind_gear = 0;  // 关机时重置风机挡位状态
                     seg_on = 0;     // 关闭数码管
                     seg_num = 0;
@@ -592,8 +593,8 @@ void Delay_Mode_Tick_Process(void)
                     IO14 = 1;       // COM1 截止
                     IO17 = 1;       // COM2 截止
                     IO15 = 1;       // P1.5 输出高电平截止数码管
-                    P2 = 0xFF;      // P2.0~P2.7 为高电平
-                    IO16 = 0;       // P1.6 为低电平点亮 LED5 待机指示灯
+                    IO16 = 1;       // P1.6 先置高截止，交由 Timer0 10% PWM 扫描驱动
+                    P2 = 0x00;      // P2 拉低消影
                     
                     // 切换发送【关机波形--新】(0xFF, 0xFF, 0xFE, 0xC7)
                     OneWire_SendPowerOff();
@@ -695,6 +696,7 @@ void IR_Remote_Process(void)
                     seg_on = 1;
                     seg_num = 9;
                     seg_flash_en = 1;
+                    LED_Reset_Flash();
                     OneWire_SendDelayModeByState(wind_gear, delay_minutes, wind_mode, 1, (led4_level == 2));
                 }
                 else
@@ -720,6 +722,7 @@ void IR_Remote_Process(void)
                 else                   delay_minutes = 0;
                 seg_num = delay_minutes;
                 seg_flash_en = 1;
+                LED_Reset_Flash();
                 OneWire_SendDelayModeByState(wind_gear, delay_minutes, wind_mode, 1, (led4_level == 2));
             }
             else
@@ -732,8 +735,7 @@ void IR_Remote_Process(void)
                     led3_level = 1;
                     if (delay_mode_active)
                     {
-                        delay_confirmed_gear = wind_gear;
-                        OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+                        Delay_Switch_Gear_Process();
                     }
                     else
                     {
@@ -748,8 +750,7 @@ void IR_Remote_Process(void)
                     led3_level = 1;
                     if (delay_mode_active)
                     {
-                        delay_confirmed_gear = wind_gear;
-                        OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+                        Delay_Switch_Gear_Process();
                     }
                     else
                     {
@@ -764,8 +765,7 @@ void IR_Remote_Process(void)
                     led3_level = 1;
                     if (delay_mode_active)
                     {
-                        delay_confirmed_gear = wind_gear;
-                        OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+                        Delay_Switch_Gear_Process();
                     }
                     else
                     {
@@ -783,6 +783,8 @@ void IR_Remote_Process(void)
                     {
                         delay_mode_active = 0;
                         delay_setting_active = 0;
+                        delay_confirm_anim_phase = 0;
+                        delay_confirm_anim_cnt = 0;
                         seg_flash_en = 0;
                         led1_level = 1;
                     }
@@ -800,6 +802,7 @@ void IR_Remote_Process(void)
                 else                   delay_minutes = 9;
                 seg_num = delay_minutes;
                 seg_flash_en = 1;
+                LED_Reset_Flash();
                 OneWire_SendDelayModeByState(wind_gear, delay_minutes, wind_mode, 1, (led4_level == 2));
             }
             else
@@ -814,8 +817,7 @@ void IR_Remote_Process(void)
                         led2_level = 1;
                         if (delay_mode_active)
                         {
-                            delay_confirmed_gear = wind_gear;
-                            OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+                            Delay_Switch_Gear_Process();
                         }
                         else
                         {
@@ -830,8 +832,7 @@ void IR_Remote_Process(void)
                         led2_level = 1;
                         if (delay_mode_active)
                         {
-                            delay_confirmed_gear = wind_gear;
-                            OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+                            Delay_Switch_Gear_Process();
                         }
                         else
                         {
@@ -847,8 +848,7 @@ void IR_Remote_Process(void)
                     led2_level = 1;
                     if (delay_mode_active)
                     {
-                        delay_confirmed_gear = wind_gear;
-                        OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+                        Delay_Switch_Gear_Process();
                     }
                     else
                     {
@@ -866,6 +866,8 @@ void IR_Remote_Process(void)
                     {
                         delay_mode_active = 0;
                         delay_setting_active = 0;
+                        delay_confirm_anim_phase = 0;
+                        delay_confirm_anim_cnt = 0;
                         seg_flash_en = 0;
                         led1_level = 1;
                     }
@@ -898,14 +900,21 @@ void IR_Remote_Process(void)
             break;
 
         case IR_CMD_WIND_1: // cmd == 0x0A: 风机 1 档直达
-            wind_mode = 1;
+            wind_mode = 0;
             wind_gear = 1;
-            led2_level = 2; // 加风键点亮
-            led3_level = 1; // 减风键微光
+            led2_level = 1; // 加风键 50% 亮度
+            led3_level = 2; // 减风键 100% 满亮度
             if (delay_mode_active)
             {
-                delay_confirmed_gear = 1;
-                OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+                if (delay_setting_active)
+                {
+                    delay_confirmed_gear = 1;
+                    OneWire_SendDelayModeByState(wind_gear, delay_minutes, wind_mode, 1, (led4_level == 2));
+                }
+                else
+                {
+                    Delay_Switch_Gear_Process();
+                }
             }
             else
             {
@@ -922,8 +931,15 @@ void IR_Remote_Process(void)
             led3_level = 1;
             if (delay_mode_active)
             {
-                delay_confirmed_gear = 2;
-                OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+                if (delay_setting_active)
+                {
+                    delay_confirmed_gear = 2;
+                    OneWire_SendDelayModeByState(wind_gear, delay_minutes, wind_mode, 1, (led4_level == 2));
+                }
+                else
+                {
+                    Delay_Switch_Gear_Process();
+                }
             }
             else
             {
@@ -940,8 +956,15 @@ void IR_Remote_Process(void)
             led3_level = 1;
             if (delay_mode_active)
             {
-                delay_confirmed_gear = 3;
-                OneWire_SendDelayModeByState(wind_gear, delay_confirmed_minutes, wind_mode, 0, (led4_level == 2));
+                if (delay_setting_active)
+                {
+                    delay_confirmed_gear = 3;
+                    OneWire_SendDelayModeByState(wind_gear, delay_minutes, wind_mode, 1, (led4_level == 2));
+                }
+                else
+                {
+                    Delay_Switch_Gear_Process();
+                }
             }
             else
             {
@@ -957,6 +980,86 @@ void IR_Remote_Process(void)
     }
 }
 
+/* 内部 1/4 VDD 电源电压监测阈值 (基于内部 2.4V 基准: ADC = VDD / 9.6V * 4096) */
+#define VDD_ADC_BROWNOUT        1720    // 断电掉电立刻关断门限 (~4.03V)：早于 LED 熄灭电压提前锁死关断
+#define VDD_ADC_POWER_GOOD      1840    // 供电稳定门限 (~4.31V)：高于断电灭灯后电容空载回弹电压
+
+/**
+  * @brief  实时断电掉电检测与残余电荷防闪烁锁死保护
+  * @note   专门解决“开灯+3档风机”大负载断电时：12V照明灯先拉低电压致按键熄灭，随后照明灯低压截止脱落、
+  *         电源电容空载电压回弹至 3.5V~4.1V 导致所有按键二次导通闪烁一下（残余放电）的问题。
+  */
+static void PowerDown_Brownout_Check(void)
+{
+    if (BSP_Get_VDD_ADC() < VDD_ADC_BROWNOUT)
+    {
+        // 连续 3 次采样确认 VDD 跌落 (< 4.03V)，滤除单次转换噪声
+        if (BSP_Get_VDD_ADC() < VDD_ADC_BROWNOUT && BSP_Get_VDD_ADC() < VDD_ADC_BROWNOUT)
+        {
+            uint8_t recover_cnt = 0;
+
+            // 1. 立即硬件级切断所有定时器扫描与引脚输出，强制所有按键与数码管彻底全灭
+            ET0 = 0;
+            TR0 = 0;
+            ET2 = 0;
+            TR2 = 0;
+            P2 = 0x00;
+            IO14 = 1;
+            IO15 = 1;
+            IO16 = 1;
+            IO17 = 1;
+            P51 = 0;
+            KEY_LED_ALL_OFF();
+
+            // 2. 原地锁死在全灭状态，直至电容残余电荷彻底耗尽归零，
+            //    即便灭灯后电容电压回弹 (< 4.31V)，也绝对不会退出锁死或点亮任何一颗 LED
+            TH1 = 0;
+            TL1 = 0;
+            TF1 = 0;
+            while (recover_cnt < 4)
+            {
+                WDTCON |= 0x10;
+                P2 = 0x00;
+                IO14 = 1;
+                IO15 = 1;
+                IO16 = 1;
+                IO17 = 1;
+                if (BSP_Get_VDD_ADC() < VDD_ADC_POWER_GOOD)
+                {
+                    recover_cnt = 0;
+                    TH1 = 0;
+                    TL1 = 0;
+                    TF1 = 0;
+                }
+                else if (TF1)
+                {
+                    TF1 = 0;
+                    recover_cnt++;
+                }
+            }
+
+            // 3. 若为极短暂断电后重新上电恢复 (> 4.31V 持续稳定 > 315ms)，安全恢复至待机状态
+            led1_level = 0;
+            led2_level = 0;
+            led3_level = 0;
+            led4_level = 0;
+            led5_level = 1;
+            wind_gear = 0;
+            wind_mode = 1;
+            seg_on = 0;
+            seg_num = 0;
+            seg_flash_en = 0;
+            delay_mode_active = 0;
+            delay_setting_active = 0;
+            delay_confirm_anim_phase = 0;
+            delay_confirm_anim_cnt = 0;
+            BSP_Timer0_Init();
+            OneWire_Timer_Init();
+            OneWire_SetCurrentFrame(0xFF, 0xFF, 0xFE, 0xC7);
+        }
+    }
+}
+
 /**
   * @brief This function implements main function.
   * @note 
@@ -964,12 +1067,98 @@ void IR_Remote_Process(void)
   */
 void main(void)
 {	
+    uint8_t power_on_frames = 0;
+
     IcResourceInit();
     BSP_GPIO_Init();
     BSP_Timer0_Init();
     BSP_Timer1_Init();
     
-    // 初始状态配置：关机待机模式 (LED5 待机开启，LED1~4 关，数码管关)
+    // 1. 初始瞬间强制保持全灭且单线静默，持续监测 VDD 必须连续稳定高于 4.31V 达 157ms：
+    //    若为拔电断电过程的电容残余电荷回弹复位 (VDD < 4.31V)，在此循环中永久锁死全灭直至电量放尽，杜绝任何闪烁
+    led1_level = 0;
+    led2_level = 0;
+    led3_level = 0;
+    led4_level = 0;
+    led5_level = 0;
+    seg_on = 0;
+    seg_num = 0;
+    seg_flash_en = 0;
+    IO14 = 1;
+    IO17 = 1;
+    IO15 = 1;
+    IO16 = 1;
+    P2 = 0x00;
+
+    // 初始化触摸按键
+    TouchKeyInit();
+
+    TH1 = 0;
+    TL1 = 0;
+    TF1 = 0;
+    power_on_frames = 0;
+    while (power_on_frames < 2)
+    {
+        WDTCON |= 0x10;
+        if (BSP_Get_VDD_ADC() < VDD_ADC_POWER_GOOD)
+        {
+            power_on_frames = 0;
+            TH1 = 0;
+            TL1 = 0;
+            TF1 = 0;
+        }
+        else if (TF1)
+        {
+            TF1 = 0;
+            power_on_frames++;
+        }
+    }
+
+    // 2. 供电稳定确认为正常插电后：先点亮所有符号 (LED1~LED5 满亮 + 数码管显示 8)，此时单线 P5.1 仍保持静默，确保【灯光先亮】
+    led1_level = 2;
+    led2_level = 2;
+    led3_level = 2;
+    led4_level = 2;
+    led5_level = 2;
+    seg_on = 1;
+    seg_num = 8; // 数码管显示 8 (全段点亮)
+    seg_flash_en = 0;
+
+    // 保持所有符号全亮先行持续约 236ms (3 个 Timer1 溢出周期: 3 x 78.64ms = 235.9ms)，再启动单线通讯触发蜂鸣器【后响】
+    TH1 = 0;
+    TL1 = 0;
+    TF1 = 0;
+    power_on_frames = 0;
+    while (power_on_frames < 3)
+    {
+        WDTCON |= 0x10;
+        PowerDown_Brownout_Check();
+        if (TF1)
+        {
+            TF1 = 0;
+            power_on_frames++;
+        }
+    }
+
+    // 3. 灯光已稳定点亮后，启动 Timer2 单线波形发送初始基准帧 (0xFF, 0xFF, 0xFE, 0xC7)，主控板接收后“滴”一声
+    OneWire_Timer_Init();
+    OneWire_SetCurrentFrame(0xFF, 0xFF, 0xFE, 0xC7);
+
+    // 继续保持全亮 6 帧 (6 x 121.67ms = 730ms，合计点亮 236ms + 730ms = 966ms ≈ 1 秒)
+    power_on_frames = 0;
+    g_frame_120ms_tick = 0;
+    while (power_on_frames < 6)
+    {
+        WDTCON |= 0x10;
+        PowerDown_Brownout_Check();
+        if (g_frame_120ms_tick > 0)
+        {
+            g_frame_120ms_tick = 0;
+            power_on_frames++;
+        }
+    }
+
+    // 4. 自检 1 秒结束，进入正常关机待机模式 (仅电源键 LED5 微光待机，其余符号与数码管全灭)
     led1_level = 0;
     led2_level = 0;
     led3_level = 0;
@@ -977,24 +1166,23 @@ void main(void)
     led5_level = 1;
     seg_on = 0;
     seg_num = 0;
-    
-    IO14 = 1;  // COM1 截止 (LED1, LED2 关)
-    IO17 = 1;  // COM2 截止 (LED3, LED4 关)
-    IO15 = 1;  // P1.5 输出高电平 (数码管截止关)
-    P2 = 0xFF; // P2.0~P2.7 输出高电平
-    IO16 = 0;  // P1.6 输出低电平 (点亮 LED5 待机指示灯)
-    // 初始化触摸按键并开启第一轮扫描
-    TouchKeyInit();
-    
-    // 启动 Timer2 单线波形后台持续中断发送引擎 (在 TouchKey 之后启动，防止被触控库初始化冲掉)
-    OneWire_Timer_Init();
-    // 上电初始发送【关机波形--新】(0xFF, 0xFF, 0xFE, 0xC7)
-    OneWire_SetCurrentFrame(0xFF, 0xFF, 0xFE, 0xC7); 
+    seg_flash_en = 0;
+
+    // 清除自检期间可能残留的触摸或红外状态，重新开启新一轮触摸扫描
+    SOCAPI_TouchKeyStatus &= 0x7F;
+    exKeyValueFlag = 0;
+    key_locked = 0;
+    release_cnt = 0;
+    bIrReceivedFlag = 0;
+    TouchKeyRestart();
     
     /*****MainLoop*****/
     while(1)
     {
         WDTCON |= 0x10; // 喂狗，防止脱机时看门狗超时复位
+
+        // 0. 实时断电掉电电压监测 (一旦 VDD < 4.03V 立即硬件级锁死全灭，彻底消除灭灯后电容电压回弹引起的残余放电闪烁)
+        PowerDown_Brownout_Check();
 
         /***User program***/
         // 1. 触摸按键实时检测处理

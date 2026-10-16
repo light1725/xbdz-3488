@@ -3,15 +3,20 @@
 // 板级支持包
 void BSP_GPIO_Init(void)
 {
-    // 配置 P2.0~P2.7 为推挽输出模式 (LED1~LED4 阳极 / LED5 阴极)
+    // 切换推挽输出前先将端口锁存器预置为全灭截止状态，杜绝上电/断电复位瞬间引脚闪烁
+    P2 = 0x00;
+    P1 |= (GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7);
+    P5 &= ~GPIO_PIN_1;
+
+    // 配置 P2.0~P2.7 为推挽输出模式 (LED1~LED4 阳极 / LED5 阳极)
     GPIO_Init(GPIO2, GPIO_PIN_ALL, GPIO_MODE_OUT_PP);
-    // 配置 P1.4(COM1), P1.7(COM2), P1.5(LED5阳极), P1.6(LED5阳极) 为推挽输出模式
+    // 配置 P1.4(COM1), P1.7(COM2), P1.5(数码管阴极), P1.6(LED5阴极) 为推挽输出模式
     GPIO_Init(GPIO1, GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7, GPIO_MODE_OUT_PP);
     // 配置 P5.1 为单线通讯推挽输出模式并初始置低
     GPIO_Init(GPIO5, GPIO_PIN_1, GPIO_MODE_OUT_PP);
     P51 = 0;
 
-        // 配置 P1.1 为输入上拉模式 (红外接收脚)
+    // 配置 P1.1 为输入上拉模式 (红外接收脚)
     GPIO_Init(GPIO1, GPIO_PIN_1, GPIO_MODE_IN_PU); // P1.1 输入上拉模式
     P11 = 1;            // 必须释放输出锁存器写 1，否则读管脚电平始终为 0
 
@@ -62,7 +67,7 @@ void BSP_Timer1_Init(void)
 }
 
 /**
-  * @brief  硬件微秒级延时函数 (基于 Timer0)
+  * @brief  硬件微秒级延时函数 (基于 Timer0，完成后自动恢复 500us 显示扫描中断)
   * @param  us: 延时微秒数
   * @retval None
   */
@@ -102,10 +107,17 @@ void Delay_us(uint16_t us)
         TR0 = 0;
         TF0 = 0;
     }
+
+    // 恢复 Timer0 500us 硬件扫描中断
+    TH0 = 0xEC;
+    TL0 = 0x78;
+    TF0 = 0;
+    ET0 = 1;
+    TR0 = 1;
 }
 
 /**
-  * @brief  硬件毫秒级延时函数 (基于 Timer0)
+  * @brief  硬件毫秒级延时函数 (基于 Timer0，完成后自动恢复 500us 显示扫描中断)
   * @param  ms: 延时毫秒数
   * @retval None
   */
@@ -128,6 +140,13 @@ void Delay_ms(uint16_t ms)
         TR0 = 0;
         TF0 = 0;
     }
+
+    // 恢复 Timer0 500us 硬件扫描中断
+    TH0 = 0xEC;
+    TL0 = 0x78;
+    TF0 = 0;
+    ET0 = 1;
+    TR0 = 1;
 }
 
 /**
@@ -142,5 +161,26 @@ void Delay_10us(void)
     {
         _nop_();
     }
+}
+
+/**
+  * @brief  读取内部 1/4 VDD 通道 12 位 ADC 转换值 (基于内部 2.4V 基准源)
+  * @note   纯内部通道 0x1F (1/4 VDD)，不占用任何外部引脚，单次转换耗时约 20us
+  *         计算公式: ADC = (VDD / 4) / 2.4V * 4096 = VDD / 9.6V * 4096
+  *         - VDD = 5.00V -> 2133
+  *         - VDD = 4.31V -> 1840
+  *         - VDD = 4.03V -> 1720
+  * @retval 12 位 ADC 转换结果 (0~4095)
+  */
+uint16_t BSP_Get_VDD_ADC(void)
+{
+    uint8_t data timeout = 200;
+    ADCCFG2 = 0x02;       // fADC = fSYS/6, 采样周期 20 个 ADC 时钟
+    ADCCON = 0x80 | 0x1F; // 开启 ADC 电源并选通内部 1/4 VDD 通道 (Channel 31 = 0x1F)
+    ADCCON &= ~0x20;      // 清除转换完成标志位 (ADCIF = 0)
+    ADCCON |= 0x40;       // 启动转换 (ADCS = 1)
+    while (!(ADCCON & 0x20) && (--timeout));
+    ADCCON &= ~0x20;
+    return (((uint16_t)ADCVH << 4) | (ADCVL >> 4));
 }
 

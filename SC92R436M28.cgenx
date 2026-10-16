@@ -4,7 +4,7 @@ Project.Path=D:\keil\prj\SC92R436M28
 Project.KeilPath=D:\keil\prj\SC92R436M28\Keil_C\
 Project.CurrentPath=D:\keil\prj\SC92R436M28\SC92R436M28.cgenx
 Project.CreationTime=20260826083457
-Project.ModificationTime=20260826083457
+Project.ModificationTime=20260928143619
 Project.Version=EasyCodeCube 3.6.1
 Project.IsBootloaderProject=false
 Project.ProjectMode=KEIL_C8051
@@ -14,7 +14,7 @@ Project.IsUnifiedVersionProject=True
 [BSPVersion]V1.2.1[/BSPVersion]
 [BSPDateTime]2025-09-12[/BSPDateTime]
 [BSPPrompt]Y[/BSPPrompt]
-[BSPLastest]V1.2.1[/BSPLastest]
+[BSPLastest]V1.2.5[/BSPLastest]
 [/ProjectSetting]
 [WindowStyleSet]
 [WindowStyle]

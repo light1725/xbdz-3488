@@ -115,9 +115,9 @@ void OneWire_SendDelayModeByState(uint8_t gear, uint8_t minutes, uint8_t is_add_
 
 void OneWire_SendDelayEndByState(uint8_t gear, uint8_t minutes, uint8_t is_add_mode, uint8_t is_light_on)
 {
-    if (gear || minutes || is_add_mode) {}
-    // 延时倒计时结束自动停风机，触发一次关机/待机状态更新
-    OneWire_UpdateState(0, is_light_on, 1);
+    if (gear || minutes || is_add_mode || is_light_on) {}
+    // 延时倒计时结束：自动关闭风机且强制关闭照明(gear=0, is_light_on=0)，触发待机状态更新
+    OneWire_UpdateState(0, 0, 1);
 }
 
 void OneWire_SendPowerOnAndLightOn(void)

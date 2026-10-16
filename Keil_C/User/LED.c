@@ -21,9 +21,21 @@ unsigned char seg_num = 0;      // 当前显示的数字 (默认0)
 unsigned char seg_flash_en = 0; // 数码管 500ms 闪烁使能 (0: 关, 1: 开)
 
 static unsigned char scan_phase = 0;     // 扫描相位标志 (0~7)
-static unsigned char pwm_cycle = 0;      // 软件 PWM 占空比分频计数器 (0~9)
+static unsigned char led1_subphase = 0;  // LED1 硬件占空比微调子相位标志 (0: 正常相位起始, 1: 剩余关断尾部)
+static unsigned char pwm_cycle = 0;      // 软件 PWM 占空比分频计数器
 static unsigned int  flash_tick_cnt = 0; // 500us 硬件定时器节拍计数器 (1000 节拍 = 500ms)
 static unsigned char flash_state = 1;    // 闪烁亮灭状态 (1: 亮, 0: 灭)
+
+/**
+  * @brief  重置数码管 500ms 闪烁节拍相位 (立即从点亮半周期开始)
+  */
+void LED_Reset_Flash(void)
+{
+    ET0 = 0;
+    flash_tick_cnt = 0;
+    flash_state = 1;
+    ET0 = 1;
+}
 
 /**
   * @brief  LED 矩阵与数码管分时动态扫描引擎 (支持 4 颗按键灯、LED5 与数码管独立显示)
@@ -32,6 +44,20 @@ static unsigned char flash_state = 1;    // 闪烁亮灭状态 (1: 亮, 0: 灭)
 void LED_Display_Scan(void)
 {
     unsigned char grp;
+
+    // =========================================================================
+    // LED1 (延时键) 硬件级微秒占空比裁剪子相位：
+    // 在 500us 相位内，LED1 导通 330us 后进入此分支提前关断 LED1 阳极 170us，
+    // 保持 LED2 继续导通满 500us，消除 LED1 因硬件并联电流偏大而比其他按键亮的问题
+    // =========================================================================
+    if (led1_subphase != 0)
+    {
+        led1_subphase = 0;
+        TH0 = (uint8_t)(T0_RELOAD_LED1_OFF >> 8);
+        TL0 = (uint8_t)(T0_RELOAD_LED1_OFF & 0xFF);
+        P2 &= ~LED_GRP_A; // 仅关闭 LED1 阳极，不影响同相位的 LED2
+        return;
+    }
     
     // =========================================================================
     // 500ms 闪烁时基引擎 (由 500us 硬件定时器精准驱动，1000 节拍 = 500.0ms)
@@ -58,8 +84,9 @@ void LED_Display_Scan(void)
     }
     
     // =========================================================================
-    // 关机待机模式：LED5 为柔和微光待机 (默认 10% 占空比)，其他按键灯与数码管全关
-    // 规格要求：微光占空比软件分频，P2.0~P2.7 为高电平 (0xFF)，P1.6 为低电平 (0)，P1.5 为高电平 (1)
+    // 关机待机模式：LED5 为柔和微光待机，其他按键灯与数码管全关
+    // 规格要求：微光占空比软件分频，导通期 P2=0xFF, P1.6=0；关断期 P2=0x00, P1.6=1
+    // 关断期同步拉低 P2=0x00，彻底消除断电掉电瞬间 P2 残余高电平泄放导致电源键(LED5)闪一下的问题
     // =========================================================================
     if (led1_level == 0 && led2_level == 0 && led3_level == 0 && led4_level == 0 && seg_on == 0)
     {
@@ -69,7 +96,7 @@ void LED_Display_Scan(void)
             IO17 = 1;  // COM2 (P1.7) 截止
             IO15 = 1;  // COM_DIGIT (P1.5) 为高电平 (数码管截止)
             
-            if (++pwm_cycle >= 10)
+            if (++pwm_cycle >= STANDBY_PWM_PERIOD)
             {
                 pwm_cycle = 0;
             }
@@ -82,6 +109,7 @@ void LED_Display_Scan(void)
             else
             {
                 IO16 = 1;  // COM_LED5 (P1.6) 截止 (关断)
+                P2 = 0x00; // 同步拉低阳极，防止掉电瞬间残余电荷导致 LED5 闪烁
             }
         }
         else
@@ -99,6 +127,7 @@ void LED_Display_Scan(void)
     IO17 = 1; // COM2 (P1.7) 截止
     IO16 = 1; // COM_LED5 (P1.6) 截止
     IO15 = 1; // COM_DIGIT (P1.5) 截止
+    P2 = 0x00; // 彻底拉低阳极，释放寄生电荷消影
     
     // --- 500us 硬件定时器精准驱动各扫描相位 (250Hz 全局超高频刷新，彻底杜绝肉眼频闪) ---
     if (scan_phase == 0)
@@ -108,7 +137,13 @@ void LED_Display_Scan(void)
         if (led1_level > 0 || led2_level > 0)
         {
             grp = 0;
-            if (led1_level > 0) grp |= LED_GRP_A;
+            if (led1_level > 0)
+            {
+                grp |= LED_GRP_A;
+                led1_subphase = 1;
+                TH0 = (uint8_t)(T0_RELOAD_LED1_ON >> 8);
+                TL0 = (uint8_t)(T0_RELOAD_LED1_ON & 0xFF);
+            }
             if (led2_level > 0) grp |= LED_GRP_B;
             
             P2 = grp; // 原子更新 P2 阳极
@@ -123,7 +158,13 @@ void LED_Display_Scan(void)
         if (led1_level == 2 || led2_level == 2)
         {
             grp = 0;
-            if (led1_level == 2) grp |= LED_GRP_A;
+            if (led1_level == 2)
+            {
+                grp |= LED_GRP_A;
+                led1_subphase = 1;
+                TH0 = (uint8_t)(T0_RELOAD_LED1_ON >> 8);
+                TL0 = (uint8_t)(T0_RELOAD_LED1_ON & 0xFF);
+            }
             if (led2_level == 2) grp |= LED_GRP_B;
             
             P2 = grp;
@@ -251,64 +292,9 @@ void LED_Display_Scan(void)
     else // scan_phase == 7
     {
         scan_phase = 0;
-        // 相位 7：COM_DIGIT 增强帧 (为开机数码管提供双倍时间片，达到 100% 满亮度)
-        if (seg_on > 0 && flash_state)
-        {
-            if (seg_num == 1)
-            {
-                P2 = LED_SEG_1;
-                IO15 = 0;
-            }
-            else if (seg_num == 2)
-            {
-                P2 = LED_SEG_2;
-                IO15 = 0;
-            }
-            else if (seg_num == 3)
-            {
-                P2 = LED_SEG_3;
-                IO15 = 0;
-            }
-            else if (seg_num == 4)
-            {
-                P2 = LED_SEG_4;
-                IO15 = 0;
-            }
-            else if (seg_num == 5)
-            {
-                P2 = LED_SEG_5;
-                IO15 = 0;
-            }
-            else if (seg_num == 6)
-            {
-                P2 = LED_SEG_6;
-                IO15 = 0;
-            }
-            else if (seg_num == 7)
-            {
-                P2 = LED_SEG_7;
-                IO15 = 0;
-            }
-            else if (seg_num == 8)
-            {
-                P2 = LED_SEG_8; // 0xDF (显示数字8)
-                IO15 = 0;
-            }
-            else if (seg_num == 9)
-            {
-                P2 = LED_SEG_9; // 0x5F (P2.7 严格为 0V，截止保护该 LED)
-                IO15 = 0;
-            }
-            else
-            {
-                P2 = LED_SEG_0;
-                IO15 = 0;
-            }
-        }
-        else
-        {
-            IO15 = 1;
-        }
+        // 相位 7：数码管柔和模式 (关闭增强帧，仅由相位 6 单时间片驱动，占空比 12.5%)
+        // 彻底消除白光 LED 强眩光，使数字 0 中间暗段清晰分明，不再发生眩光漏光
+        IO15 = 1; // 数码管截止
         return;
     }
 }
